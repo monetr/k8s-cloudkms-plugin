@@ -8,7 +8,7 @@ require (
 	github.com/google/go-tpm v0.9.8
 	golang.org/x/oauth2 v0.38.0
 	google.golang.org/api v0.317.0
-	google.golang.org/grpc v1.85.0
+	google.golang.org/grpc v1.85.1
 )
 
 require (
