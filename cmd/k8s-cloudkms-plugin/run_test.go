@@ -12,9 +12,14 @@ import (
 	"testing"
 	"time"
 
+	"filippo.io/age"
 	"github.com/GoogleCloudPlatform/k8s-cloudkms-plugin/plugin"
 	v2 "github.com/GoogleCloudPlatform/k8s-cloudkms-plugin/plugin/v2"
 	"google.golang.org/api/cloudkms/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+
+	"github.com/monetr/k8s-cloudkms-plugin/recovery"
 )
 
 // errSignal stands in for the cause signal.NotifyContext cancels with.
@@ -182,6 +187,76 @@ func TestRunNotReadyWhenNotServing(t *testing.T) {
 			waitForResult(t, done)
 			expectNoMessage(t, msgs)
 		})
+	}
+}
+
+// Recovery mode has no Cloud KMS client and no healthz. It still has to serve
+// the apiserver over the socket and keep the watchdog happy.
+func TestRunRecoveryMode(t *testing.T) {
+	const interval = 400 * time.Millisecond
+	t.Setenv("WATCHDOG_USEC", strconv.FormatInt(interval.Microseconds(), 10))
+	t.Setenv("WATCHDOG_PID", "")
+	msgs := listenNotify(t, filepath.Join(t.TempDir(), "notify"))
+	identity, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	kmsSocket := filepath.Join(t.TempDir(), "kms.sock")
+	cfg := runConfig{
+		healthzSocket: filepath.Join(t.TempDir(), "healthz.sock"),
+		kmsSocket:     kmsSocket,
+	}
+	pluginManager := plugin.NewManager(newRecoveryPlugin(identity, identity.Recipient()), kmsSocket)
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, cfg, pluginManager, nil, nil, nil) }()
+
+	if got := nextMessage(t, msgs); got != "READY=1" {
+		t.Fatalf("got %q, want READY=1 first", got)
+	}
+	if got := nextMessage(t, msgs); got != "WATCHDOG=1" {
+		t.Fatalf("got %q, want WATCHDOG=1", got)
+	}
+
+	conn, err := grpc.NewClient("unix:"+kmsSocket, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	client := v2.NewKeyManagementServiceClient(conn)
+	status, err := client.Status(t.Context(), &v2.StatusRequest{})
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if status.Healthz != "ok" {
+		t.Fatalf("healthz is %q, want ok", status.Healthz)
+	}
+	wrapped, err := recovery.Wrap(identity.Recipient(), []byte("seed"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := client.Decrypt(t.Context(), &v2.DecryptRequest{
+		Uid:        "decrypt",
+		Ciphertext: []byte("kms:seed"),
+		KeyId:      testKeyURI,
+		Annotations: map[string][]byte{
+			recovery.Annotation: wrapped,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Decrypt: %v", err)
+	}
+	if string(result.Plaintext) != "seed" {
+		t.Fatalf("got %q, want seed", result.Plaintext)
+	}
+	if _, err := os.Stat(cfg.healthzSocket); err == nil {
+		t.Fatal("healthz socket was created in recovery mode")
+	}
+
+	cancel(errSignal)
+	if err := waitForResult(t, done); err != nil {
+		t.Fatalf("run returned %v, want nil", err)
 	}
 }
 

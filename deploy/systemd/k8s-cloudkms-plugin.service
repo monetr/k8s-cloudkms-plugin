@@ -51,10 +51,12 @@ Type=notify
 WatchdogSec=4min
 EnvironmentFile=/etc/k8s-cloudkms-plugin/env
 # $PLUGIN_ARGS is deliberately unbraced so systemd splits it into separate args.
+# $RECOVERY_ARGS is only set by the recovery.conf drop-in during disaster
+# recovery (see docs/disaster-recovery.md). Unset, it expands to nothing.
 ExecStart=/usr/local/bin/k8s-cloudkms-plugin -logtostderr \
     --path-to-unix-socket=/run/kmsplugin/socket.sock \
     --path-to-tpm=/dev/tpmrm0 \
-    $PLUGIN_ARGS
+    $PLUGIN_ARGS $RECOVERY_ARGS
 Restart=always
 RestartSec=5s
 

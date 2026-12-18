@@ -4,7 +4,8 @@
 // instead of a service account key or the GCE metadata server.
 //
 // Everything below the construction of the HTTP client is identical to the
-// upstream main.
+// upstream main, except for the recovery key (see escrow.go) and dropping KMS
+// v1.
 package main
 
 import (
@@ -24,7 +25,6 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/k8s-cloudkms-plugin/plugin"
-	v1 "github.com/GoogleCloudPlatform/k8s-cloudkms-plugin/plugin/v1"
 	v2 "github.com/GoogleCloudPlatform/k8s-cloudkms-plugin/plugin/v2"
 	"github.com/golang/glog"
 	"github.com/google/go-tpm/tpm2"
@@ -36,6 +36,7 @@ import (
 	"google.golang.org/api/googleapi"
 	"google.golang.org/api/option"
 
+	"github.com/monetr/k8s-cloudkms-plugin/recovery"
 	"github.com/monetr/k8s-cloudkms-plugin/tpmkey"
 )
 
@@ -49,7 +50,7 @@ var (
 
 	keyURI           = flag.String("key-uri", "", "Uri of the key use for crypto operations (ex. projects/my-project/locations/my-location/keyRings/my-key-ring/cryptoKeys/my-key)")
 	pathToUnixSocket = flag.String("path-to-unix-socket", "/var/run/kmsplugin/socket.sock", "Full path to Unix socket that is used for communicating with KubeAPI Server, or Linux socket namespace object - must start with @")
-	kmsVersion       = flag.String("kms", "v2", "Kubernetes KMS API version. Possible values: v1, v2. Default value is v2.")
+	kmsVersion       = flag.String("kms", "v2", "Kubernetes KMS API version. Only v2 is supported, the recovery key is stored in KMS v2 annotations.")
 	keySuffix        = flag.String("key-suffix", "", "Set to a unique value in case if plugin is reconfigured to use Cloud KMS key version that was already in use before. Applicable only in KMS API v2 mode")
 
 	// TPM / Workload Identity Federation arguments.
@@ -65,6 +66,10 @@ var (
 	tpmKeyPCRs      = flag.String("tpm-key-pcrs", "", "Comma-separated PCRs the key was bound to with `tpm-wif-key create -pcrs` (ex. 7). Must match the key.")
 	tpmPCRPublicKey = flag.String("tpm-pcr-public-key", "", "PEM RSA public key or certificate the key was bound to with `tpm-wif-key create -pcr-public-key`. Enables signed PCR policies.")
 	tpmPCRSignature = flag.String("tpm-pcr-signature", "/run/systemd/tpm2-pcr-signature.json", "Signed PCR policies for the booted UKI. Only used with --tpm-pcr-public-key.")
+
+	// Disaster recovery, see docs/disaster-recovery.md.
+	recoveryRecipientFile = flag.String("recovery-recipient-file", "", "File with the age post-quantum recipient (age1pq1...) that every DEK seed is also encrypted to. Must be the same on every node.")
+	recoveryIdentity      = flag.String("recovery-identity", "", "File with the age identity for --recovery-recipient-file. Only set during disaster recovery: the plugin then decrypts with it and never talks to Google.")
 )
 
 func main() {
@@ -75,22 +80,11 @@ func main() {
 	flag.Parse()
 	mustValidateFlags()
 
-	// httpClient should be constructed with context.Background. Sending a context with
-	// timeout or deadline will cause subsequent calls via the client to fail once the timeout or
-	// deadline is triggered. Instead, the plugin supplies a context per individual calls.
-	httpClient, err := newTPMHTTPClient(context.Background())
+	recipient, err := recovery.LoadRecipient(*recoveryRecipientFile)
 	if err != nil {
-		glog.Exitf("failed to instantiate http httpClient: %v", err)
-	}
-
-	kms, err := cloudkms.NewService(ctx, option.WithHTTPClient(httpClient))
-	if err != nil {
-		glog.Exitf("failed to instantiate cloud kms httpClient: %v", err)
-	}
-
-	if err := checkKeyAccess(ctx, kms.Projects.Locations.KeyRings.CryptoKeys, *keyURI); err != nil {
 		glog.Exit(err)
 	}
+	glog.Infof("Recovery key fingerprint %s", recovery.Fingerprint(recipient))
 
 	// Metrics are unauthenticated and on TCP, so any local process, including
 	// hostNetwork pods, can read them. --metrics-port=0 turns them off.
@@ -106,21 +100,62 @@ func main() {
 		glog.Info("Metrics are disabled (--metrics-port=0)")
 	}
 
-	var p plugin.Plugin
-	var healthChecker plugin.HealthChecker
-	switch *kmsVersion {
-	case "v1":
-		p = v1.NewPlugin(kms.Projects.Locations.KeyRings.CryptoKeys, *keyURI)
-		healthChecker = v1.NewHealthChecker()
-		glog.Info("Kubernetes KMS API v1beta1")
-	case "v2":
-		p = v2.NewPlugin(kms.Projects.Locations.KeyRings.CryptoKeys, *keyURI, *keySuffix)
-		healthChecker = v2.NewHealthChecker()
-		glog.Info("Kubernetes KMS API v2")
+	if *recoveryIdentity != "" {
+		identity, err := recovery.LoadIdentity(*recoveryIdentity)
+		if err != nil {
+			glog.Exit(err)
+		}
+		if err := recovery.CheckIdentity(identity, recipient); err != nil {
+			glog.Exit(err)
+		}
+		glog.Warning("Running in recovery mode, decrypting with the recovery identity. Cloud KMS is not used.")
+		cfg := runConfig{
+			kmsSocket: *pathToUnixSocket,
+		}
+		pluginManager := plugin.NewManager(
+			newRecoveryPlugin(identity, recipient),
+			*pathToUnixSocket,
+		)
+		if err := run(ctx, cfg, pluginManager, nil, metrics, nil); err != nil {
+			glog.Exit(err)
+		}
+		return
 	}
 
+	// httpClient should be constructed with context.Background. Sending a context
+	// with timeout or deadline will cause subsequent calls via the client to fail
+	// once the timeout or deadline is triggered. Instead, the plugin supplies a
+	// context per individual calls.
+	httpClient, err := newTPMHTTPClient(context.Background())
+	if err != nil {
+		glog.Exitf("failed to instantiate http httpClient: %v", err)
+	}
+
+	kms, err := cloudkms.NewService(ctx, option.WithHTTPClient(httpClient))
+	if err != nil {
+		glog.Exitf("failed to instantiate cloud kms httpClient: %v", err)
+	}
+
+	if err := checkKeyAccess(
+		ctx,
+		kms.Projects.Locations.KeyRings.CryptoKeys,
+		*keyURI,
+	); err != nil {
+		glog.Exit(err)
+	}
+
+	p := newEscrowPlugin(
+		v2.NewPlugin(
+			kms.Projects.Locations.KeyRings.CryptoKeys,
+			*keyURI,
+			*keySuffix,
+		),
+		recipient,
+	)
+	glog.Info("Kubernetes KMS API v2")
+
 	hc := plugin.NewHealthChecker(
-		healthChecker,
+		v2.NewHealthChecker(),
 		*keyURI,
 		kms.Projects.Locations.KeyRings.CryptoKeys,
 		*pathToUnixSocket,
@@ -138,7 +173,14 @@ func main() {
 		kmsSocket:     *pathToUnixSocket,
 		keyURI:        *keyURI,
 	}
-	if err := run(ctx, cfg, pluginManager, hc, metrics, kms.Projects.Locations.KeyRings.CryptoKeys); err != nil {
+	if err := run(
+		ctx,
+		cfg,
+		pluginManager,
+		hc,
+		metrics,
+		kms.Projects.Locations.KeyRings.CryptoKeys,
+	); err != nil {
 		glog.Exit(err)
 	}
 }
@@ -297,7 +339,11 @@ func tpmPolicy() (tpmkey.Policy, error) {
 
 // checkTPMPolicy checks that the key at handle is bound to exactly policy and
 // that the current boot state satisfies it.
-func checkTPMPolicy(open func() (transport.TPMCloser, error), handle tpm2.TPMHandle, policy tpmkey.Policy) error {
+func checkTPMPolicy(
+	open func() (transport.TPMCloser, error),
+	handle tpm2.TPMHandle,
+	policy tpmkey.Policy,
+) error {
 	var signed []tpmkey.SignedPCRPolicy
 	if policy.PCRSigner != nil {
 		var err error
@@ -367,7 +413,8 @@ func externalAccountConfig(
 	}
 	if serviceAccount != "" {
 		conf.ServiceAccountImpersonationURL = fmt.Sprintf(
-			"https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/%s:generateAccessToken", serviceAccount)
+			"https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/%s:generateAccessToken", serviceAccount,
+		)
 	}
 	return conf
 }
@@ -424,13 +471,18 @@ func run(
 		return nil
 	}
 
-	// A nil channel never receives, so with metrics disabled that case below
-	// never fires.
+	// A nil channel never receives, so with metrics or healthz disabled those
+	// cases below never fire.
 	var metricsErrCh chan error
 	if m != nil {
 		metricsErrCh = m.Serve()
 	}
-	healthzErrCh := serveHealthz(h, cfg.healthzSocket, cfg.healthzPath)
+	// Recovery mode has no healthz, upstream's handler needs a Cloud KMS
+	// client.
+	var healthzErrCh chan error
+	if h != nil {
+		healthzErrCh = serveHealthz(h, cfg.healthzSocket, cfg.healthzPath)
+	}
 
 	gRPCSrv, kmsErrorCh := pluginManager.Start()
 	if gRPCSrv == nil {
@@ -476,13 +528,15 @@ func run(
 }
 
 func mustValidateFlags() {
-	if *kmsVersion != "v1" && *kmsVersion != "v2" {
-		glog.Exitf("invalid value %q for --kms", *kmsVersion)
+	if *kmsVersion != "v2" {
+		glog.Exitf("--kms=%s is not supported, only v2. The recovery key is stored in KMS v2 annotations, which v1 does not have.", *kmsVersion)
 	}
-	if *kmsVersion == "v1" && *keySuffix != "" {
-		glog.Exitf("--key-suffix argument cannot be used in v1 mode (--kms=v1)")
+	if *recoveryRecipientFile == "" {
+		glog.Exitf("--recovery-recipient-file is required")
 	}
-	if *keyURI == "" || *wifProvider == "" || *jwtIssuer == "" {
+	if *recoveryIdentity != "" {
+		glog.Info("--recovery-identity is set, ignoring the Cloud KMS, TPM and Workload Identity Federation flags")
+	} else if *keyURI == "" || *wifProvider == "" || *jwtIssuer == "" {
 		glog.Exitf("--key-uri, --wif-provider and --jwt-issuer are required")
 	}
 	glog.Infof("Checking socket path %q", *pathToUnixSocket)
