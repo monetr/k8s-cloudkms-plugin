@@ -63,3 +63,9 @@ variable "tpm_pcr_public_key" {
   type        = string
   default     = ""
 }
+
+variable "recovery_recipient_host_path" {
+  description = "Path on the hosts for --recovery-recipient-file. Install recovery.age.pub there on every host."
+  type        = string
+  default     = "/etc/k8s-cloudkms-plugin/recovery.age.pub"
+}

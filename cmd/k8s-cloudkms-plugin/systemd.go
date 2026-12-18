@@ -60,7 +60,11 @@ func watchdogInterval() time.Duration {
 // withholds the ping. If that lasts the whole interval, systemd kills the
 // plugin with SIGABRT, which makes Go write every goroutine's stack to the
 // journal, and Restart= starts it again.
-func runWatchdog(ctx context.Context, interval time.Duration, check func(context.Context) error) {
+func runWatchdog(
+	ctx context.Context,
+	interval time.Duration,
+	check func(context.Context) error,
+) {
 	for {
 		checkCtx, cancel := context.WithTimeout(ctx, interval/2)
 		err := check(checkCtx)
@@ -82,9 +86,8 @@ func runWatchdog(ctx context.Context, interval time.Duration, check func(context
 }
 
 // livenessCheck returns a check that fails if the plugin is wedged, not if
-// Google is unreachable. A restart can't fix a Cloud KMS or STS outage, and
-// the restarted plugin would fail its startup token fetch and stay down. It
-// checks:
+// Google is unreachable. A restart can't fix a Cloud KMS or STS outage, and the
+// restarted plugin would fail its startup token fetch and stay down. It checks:
 //
 //   - The gRPC server on socketPath. It's asked for a method it doesn't
 //     implement, and answering Unimplemented proves it accepts connections and
@@ -97,10 +100,10 @@ func runWatchdog(ctx context.Context, interval time.Duration, check func(context
 //     cryptographic operation, and it doesn't touch the plugin's metrics or the
 //     key ID it reports.
 //
-// The answer only matters for logging: a lost permission or an outage is
-// logged when it starts and when it ends, but still counts as alive. Only a
-// call that doesn't return in time fails the check. If one is stuck, the
-// goroutine running it leaks until the watchdog kills the process.
+// The answer only matters for logging: a lost permission or an outage is logged
+// when it starts and when it ends, but still counts as alive. Only a call that
+// doesn't return in time fails the check. If one is stuck, the goroutine
+// running it leaks until the watchdog kills the process.
 func livenessCheck(
 	socketPath string,
 	keys *cloudkms.ProjectsLocationsKeyRingsCryptoKeysService,
@@ -114,7 +117,10 @@ func livenessCheck(
 	var lastProblem string
 
 	return func(ctx context.Context) error {
-		conn, err := grpc.NewClient(target, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		conn, err := grpc.NewClient(
+			target,
+			grpc.WithTransportCredentials(insecure.NewCredentials()),
+		)
 		if err != nil {
 			return err
 		}
@@ -123,6 +129,10 @@ func livenessCheck(
 		if err != nil && status.Code(err) != codes.Unimplemented {
 			return fmt.Errorf("gRPC server on %s didn't answer: %w", socketPath, err)
 		}
+		// Recovery mode has no Cloud KMS client.
+		if keys == nil {
+			return nil
+		}
 
 		type result struct {
 			resp *cloudkms.TestIamPermissionsResponse
@@ -130,7 +140,12 @@ func livenessCheck(
 		}
 		done := make(chan result, 1)
 		go func() {
-			resp, err := keys.TestIamPermissions(keyURI, &cloudkms.TestIamPermissionsRequest{Permissions: keyPermissions}).Context(ctx).Do()
+			resp, err := keys.TestIamPermissions(
+				keyURI,
+				&cloudkms.TestIamPermissionsRequest{
+					Permissions: keyPermissions,
+				},
+			).Context(ctx).Do()
 			done <- result{resp, err}
 		}()
 		var r result
@@ -145,7 +160,10 @@ func livenessCheck(
 		problem := ""
 		if r.err != nil {
 			problem = fmt.Sprintf("failed to check permissions on %s: %v", keyURI, r.err)
-		} else if missing := missingPermissions(keyPermissions, r.resp.Permissions); len(missing) > 0 {
+		} else if missing := missingPermissions(
+			keyPermissions,
+			r.resp.Permissions,
+		); len(missing) > 0 {
 			problem = fmt.Sprintf("missing %v on %s", missing, keyURI)
 		}
 		if problem != lastProblem {
@@ -162,7 +180,10 @@ func livenessCheck(
 
 // keyPermissions are what the plugin needs on the key, the same permissions
 // upstream's healthz checks.
-var keyPermissions = []string{"cloudkms.cryptoKeyVersions.useToDecrypt", "cloudkms.cryptoKeyVersions.useToEncrypt"}
+var keyPermissions = []string{
+	"cloudkms.cryptoKeyVersions.useToDecrypt",
+	"cloudkms.cryptoKeyVersions.useToEncrypt",
+}
 
 func missingPermissions(want, got []string) []string {
 	var missing []string
