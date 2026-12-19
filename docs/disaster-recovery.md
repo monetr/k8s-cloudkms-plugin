@@ -166,14 +166,43 @@ with the recovery key. Note the date with the escrow.
 
 Each escrow location should hold:
 
-- `recovery.age.key`, or one share of it if you split it (for example with Shamir's secret sharing, 2 of 3), and the
-  fingerprint written down;
+- `recovery.age.key`, or one share of it if you [split it](#splitting-the-key-between-people), and the fingerprint
+  written down;
 - static copies of the plugin binary and of `age` v1.4.0 or later, pinned to versions you've tested, so recovery doesn't
   depend on what you can download that day;
 - [`deploy/systemd/recovery.conf`](../deploy/systemd/recovery.conf) and a printed copy of this document.
 
 Anyone with the recovery key and a copy of etcd can read every Secret in it. Treat it at least as carefully as the Cloud
 KMS key.
+
+### Splitting the key between people
+
+If no single person should be able to read etcd on their own, split the key with Shamir's secret sharing so that any M of
+N shares rebuild it. The plugin doesn't know about this: it only ever reads a complete `recovery.age.key`. The split and
+the rebuild both happen by hand, offline, with [`ssss`](https://manpages.debian.org/trixie/ssss/ssss.1.en.html) (the
+`ssss` package on Debian). The key is a single 77 character line, well under the 128 characters `ssss` can split.
+
+When generating the key, on the same offline machine, for 2 of 3:
+
+```sh
+ssss-split -t 2 -n 3 -w recovery -q < recovery.age.key > shares
+```
+
+`shares` has one line per share, `recovery-1-...`, `recovery-2-...` and so on. Print each one, give each to a different
+person or location, and then destroy both `shares` and `recovery.age.key`. Keep `recovery.age.pub`, it's public.
+
+To rebuild it during a recovery, paste any 2 shares, one per line:
+
+```sh
+ssss-combine -t 2 -q 2> recovery.age.key
+age-keygen -y recovery.age.key | cmp - recovery.age.pub && echo ok
+```
+
+`ssss-combine` writes the secret to stderr, not stdout, hence the `2>`.
+
+This only protects the key while it's stored. Once rebuilt, the whole key is on one machine again, which is why the key
+is treated as burned after a recovery. It also can't stop whoever generated the key from keeping a full copy, so have
+someone else watch the generation.
 
 ## Recovering
 
@@ -182,7 +211,7 @@ nothing written during the recovery needs it afterwards.
 
 1. **Stop the other kube-apiservers**, for example by moving their static pod manifests out of
    `/etc/kubernetes/manifests`. Restore an etcd snapshot first if this is a restore rather than an outage.
-2. **Load the recovery key** on the node:
+2. **Load the recovery key** on the node. If it was split, [rebuild it](#splitting-the-key-between-people) first:
 
    ```sh
    install -m 0600 -D recovery.age.key /run/k8s-cloudkms-plugin/recovery.age.key
