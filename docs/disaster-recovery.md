@@ -5,6 +5,9 @@ post-quantum key, the **recovery key**. If Cloud KMS ever becomes unusable for g
 restore window, the project deleted, the account suspended), the plugin can be started with the recovery key's private
 half and kube-apiserver can read everything again, without Google.
 
+The recovery key is an escape hatch that doesn't depend on Google, which also means none of Google's protections apply
+to it. Read [What holding the recovery key means](#what-holding-the-recovery-key-means) before you generate one.
+
 This doesn't cover the TPM or Workload Identity Federation side. Losing a host's TPM key is fixed by creating a new key
 and uploading its JWKS (see the [README](../README.md)), and Cloud KMS keeps working the whole time.
 
@@ -55,7 +58,8 @@ the recovery key works the same way as rotating the Cloud KMS key. Turning the f
 key ID too, which is what gets every apiserver onto an escrowed seed without a restart.
 
 It also means a node with a different recovery key than the others shows up as a different key ID hash in
-kube-apiserver's `apiserver_envelope_encryption_key_id_hash_*` metrics.
+kube-apiserver's `apiserver_envelope_encryption_key_id_hash_*` metrics. The plugin uses the same suffix to tell which
+recovery key an object was escrowed to, see [setup step 5](#5-check-nothing-was-missed).
 
 ### Recovery mode
 
@@ -148,14 +152,18 @@ kubectl get secrets -A -o json | kubectl replace -f -
 
 ### 5. Check nothing was missed
 
-Restart one kube-apiserver. Filling its watch cache decrypts everything once, and every decrypt of a seed without a
-recovery copy counts towards a metric on that node's plugin:
+Restart one kube-apiserver. Filling its watch cache decrypts everything once, and every decrypt of a seed the configured
+recovery key can't recover counts towards a metric on that node's plugin:
 
 ```sh
 curl -s localhost:8082/metrics | grep k8s_cloudkms_plugin_recovery_unprotected_decrypts_total
 ```
 
-It should be 0. Anything else is an object the rewrite missed, and the plugin logs a warning with its key ID.
+Both lines should be 0. Anything else is an object the rewrite missed, and the plugin logs a warning with its key ID.
+
+- `reason="no_recovery_copy"` is an object with no recovery copy at all.
+- `reason="other_recovery_key"` is an object escrowed to a different recovery key. That's the old key after
+  [changing it](#changing-the-recovery-key), or a node whose `recovery.age.pub` doesn't match the others.
 
 ### 6. Write down the date
 
@@ -164,6 +172,26 @@ with the recovery key. Note the date with the escrow.
 
 ## Escrow
 
+### What holding the recovery key means
+
+The recovery key is a second way to read every Secret, and it skips everything that protects the first one. Reading
+etcd through Cloud KMS needs a node's TPM, has to pass IAM and any [IP restriction](restricting-by-ip.md), leaves an
+entry in Cloud Audit Logs, and can be revoked. The Cloud KMS key itself can't be exported.
+
+The recovery key is a file. Anyone with a copy of it and a copy of etcd (a snapshot, a backup, the disk of an old node)
+can read every Secret offline. Nothing logs it, and nothing can take it back for data they already copied. That makes
+it the easiest key to steal in this whole setup, so:
+
+- Keep it offline. It never goes on a networked machine, or into anything that syncs (password managers, cloud storage,
+  git), except onto the one node during a recovery.
+- [Split it](#splitting-the-key-between-people) so that no single person or location holds the whole key, and have
+  someone else watch the generation.
+- Every etcd snapshot and backup taken after setup is now only as safe as the recovery key. Keep their retention
+  bounded, because changing the recovery key later doesn't help for backups that already exist.
+- Once the key has been on a networked machine, treat it as burned and [change it](#changing-the-recovery-key).
+
+### What to store
+
 Each escrow location should hold:
 
 - `recovery.age.key`, or one share of it if you [split it](#splitting-the-key-between-people), and the fingerprint
@@ -171,9 +199,6 @@ Each escrow location should hold:
 - static copies of the plugin binary and of `age` v1.4.0 or later, pinned to versions you've tested, so recovery doesn't
   depend on what you can download that day;
 - [`deploy/systemd/recovery.conf`](../deploy/systemd/recovery.conf) and a printed copy of this document.
-
-Anyone with the recovery key and a copy of etcd can read every Secret in it. Treat it at least as carefully as the Cloud
-KMS key.
 
 ### Splitting the key between people
 
@@ -209,22 +234,15 @@ someone else watch the generation.
 When Cloud KMS can't be used, recover on **one** control-plane node. The recovery key only ever touches that node, and
 nothing written during the recovery needs it afterwards.
 
-1. **Stop the other kube-apiservers**, for example by moving their static pod manifests out of
+1. **Stop every kube-apiserver, this node's too**, for example by moving their static pod manifests out of
    `/etc/kubernetes/manifests`. Restore an etcd snapshot first if this is a restore rather than an outage.
-2. **Load the recovery key** on the node. If it was split, [rebuild it](#splitting-the-key-between-people) first:
 
-   ```sh
-   install -m 0600 -D recovery.age.key /run/k8s-cloudkms-plugin/recovery.age.key
-   install -D -m 0644 recovery.conf /etc/systemd/system/k8s-cloudkms-plugin.service.d/recovery.conf
-   systemctl daemon-reload && systemctl restart k8s-cloudkms-plugin
-   journalctl -u k8s-cloudkms-plugin -b | grep -E 'recovery mode|Recovery key fingerprint'
-   ```
-
-   The log should say it's running in recovery mode, with the fingerprint from the escrow. `/run` is tmpfs, so the key
-   isn't written to disk. Leave the file in place until you're done, every restart of the plugin reads it again.
-3. **Pick a new primary provider.** In the moment that's a `secretbox` key, since it needs nothing external. Move to a
+   This node's kube-apiserver has to stay stopped until step 5. If it runs while the plugin is in recovery mode and
+   `kms` is still first in its config, it writes new objects that only the recovery key can read, and the plugin in
+   normal mode refuses them.
+2. **Pick a new primary provider.** In the moment that's a `secretbox` key, since it needs nothing external. Move to a
    new Cloud KMS key afterwards. Generate the key with `head -c 32 /dev/urandom | base64`.
-4. **Rewrite the `EncryptionConfiguration`** (the file kube-apiserver's `--encryption-provider-config` points at) with
+3. **Rewrite the `EncryptionConfiguration`** (the file kube-apiserver's `--encryption-provider-config` points at) with
    the new provider first, then the existing `kms` provider unchanged, then `identity`:
 
    ```yaml
@@ -237,7 +255,7 @@ nothing written during the recovery needs it afterwards.
          - secretbox:
              keys:
                - name: recovery-2026-12-17
-                 secret: <the base64 key from step 3>
+                 secret: <the base64 key from step 2>
          - kms:
              apiVersion: v2
              name: <same name as before>
@@ -247,22 +265,33 @@ nothing written during the recovery needs it afterwards.
    ```
 
    The `kms` provider must keep the same `name`, because every stored object starts with `k8s:enc:kms:v2:<name>:`.
-   Restart kube-apiserver.
-5. **Check you can read everything:**
+4. **Load the recovery key** on the node. If it was split, [rebuild it](#splitting-the-key-between-people) first:
+
+   ```sh
+   install -m 0600 -D recovery.age.key /run/k8s-cloudkms-plugin/recovery.age.key
+   install -D -m 0644 recovery.conf /etc/systemd/system/k8s-cloudkms-plugin.service.d/recovery.conf
+   systemctl daemon-reload && systemctl restart k8s-cloudkms-plugin
+   journalctl -u k8s-cloudkms-plugin -b | grep -E 'recovery mode|Recovery key fingerprint'
+   ```
+
+   The log should say it's running in recovery mode, with the fingerprint from the escrow. `/run` is tmpfs, so the key
+   isn't written to disk. Leave the file in place until you're done, every restart of the plugin reads it again.
+5. **Start this node's kube-apiserver**, by moving its manifest back.
+6. **Check you can read everything:**
 
    ```sh
    kubectl get secrets -A -o json > /dev/null
    ```
 
-6. **Rewrite every encrypted resource type**, the same as in [setup step 4](#4-rewrite-whats-already-there). They're now
+7. **Rewrite every encrypted resource type**, the same as in [setup step 4](#4-rewrite-whats-already-there). They're now
    all encrypted with `secretbox`.
-7. **Check nothing is left on the old provider.** This should print 0:
+8. **Check nothing is left on the old provider.** This should print 0:
 
    ```sh
    etcdctl get --prefix /registry/ --print-value-only | grep -a -c 'k8s:enc:kms:v2:<name>:'
    ```
 
-8. **Take the recovery key back off the node.** Remove the `kms` provider from the config and restart kube-apiserver.
+9. **Take the recovery key back off the node.** Remove the `kms` provider from the config and restart kube-apiserver.
    Then:
 
    ```sh
@@ -271,10 +300,14 @@ nothing written during the recovery needs it afterwards.
    systemctl daemon-reload && systemctl stop k8s-cloudkms-plugin
    ```
 
-9. **Bring the other control-plane nodes back** with the same `EncryptionConfiguration`.
-10. **Afterwards**, treat the recovery key as burned, since it sat on a live node. Generate a new one, set up a new
+10. **Bring the other control-plane nodes back** with the same `EncryptionConfiguration`.
+11. **Afterwards**, treat the recovery key as burned, since it sat on a live node. Generate a new one, set up a new
     Cloud KMS key, roll out the plugin with both, and migrate from `secretbox` to `kms` the usual way: `kms` first,
     `secretbox` second, rewrite everything, then remove `secretbox`.
+
+If Cloud KMS comes back partway through, you can stop and go back to normal mode, but anything written since step 5 is
+encrypted with `secretbox`. Keep the `secretbox` provider in the config, after `kms`, remove the drop-in, then rewrite
+everything before you remove `secretbox`.
 
 ## Drills
 
@@ -292,7 +325,8 @@ you need it. Test it quarterly, and after any change to the plugin's recovery co
 
 Generate a new key, replace `terraform/recovery.age.pub` and `/etc/k8s-cloudkms-plugin/recovery.age.pub` on every node,
 and restart the plugins. The key ID changes, so kube-apiserver makes a new seed. Then do [setup steps 4 to
-6](#4-rewrite-whats-already-there) again.
+6](#4-rewrite-whats-already-there) again. In step 5, anything still escrowed to the old key shows up as
+`reason="other_recovery_key"`.
 
 Keep the old recovery key until every etcd snapshot taken before the rewrite has aged out of your backups. If the old
 key leaked, the same steps contain it, but snapshots taken before the rewrite stay readable with it. Keeping backup

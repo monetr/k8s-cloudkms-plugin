@@ -476,6 +476,10 @@ the Cloud KMS ciphertext. If Cloud KMS ever can't be used at all, start the plug
 kube-apiserver can read everything again without Google. Setup, the recovery runbook, and why this goes in an annotation
 are in [docs/disaster-recovery.md](docs/disaster-recovery.md).
 
+Anyone with the recovery key and a copy of etcd can read every Secret offline, without IAM, audit logs or the TPM in
+the way. Keep it offline and split between people, see [What holding the recovery key
+means](docs/disaster-recovery.md#what-holding-the-recovery-key-means).
+
 ## Revoking a host
 
 Do any one of these. Each blocks new token exchanges immediately. Tokens that were already issued expire within an hour.

@@ -82,9 +82,9 @@ func fakeCloudKMS(t *testing.T) (*cloudkms.ProjectsLocationsKeyRingsCryptoKeysSe
 	}
 }
 
-func unprotectedDecryptsCount(t *testing.T) float64 {
+func unprotectedDecryptsCount(t *testing.T, reason string) float64 {
 	var metric dto.Metric
-	if err := unprotectedDecrypts.Write(&metric); err != nil {
+	if err := unprotectedDecrypts.WithLabelValues(reason).Write(&metric); err != nil {
 		t.Fatal(err)
 	}
 	return metric.GetCounter().GetValue()
@@ -361,7 +361,7 @@ func TestUnprotectedDecrypts(t *testing.T) {
 		}
 		keys, _ := fakeCloudKMS(t)
 		escrow := newEscrowPlugin(v2.NewPlugin(keys, testKeyURI, ""), identity.Recipient())
-		before := unprotectedDecryptsCount(t)
+		before := unprotectedDecryptsCount(t, reasonNoRecoveryCopy)
 		_, err = escrow.Decrypt(t.Context(), &v2.DecryptRequest{
 			Uid:        "decrypt",
 			Ciphertext: []byte("kms:seed"),
@@ -370,8 +370,40 @@ func TestUnprotectedDecrypts(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Decrypt: %v", err)
 		}
-		if result := unprotectedDecryptsCount(t) - before; result != 1 {
+		if result := unprotectedDecryptsCount(t, reasonNoRecoveryCopy) - before; result != 1 {
 			t.Fatalf("counter went up by %v, want 1", result)
+		}
+	})
+
+	t.Run("seed escrowed to a different recovery key", func(t *testing.T) {
+		identity, err := age.GenerateHybridIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		old, err := age.GenerateHybridIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys, _ := fakeCloudKMS(t)
+		escrow := newEscrowPlugin(v2.NewPlugin(keys, testKeyURI, ""), identity.Recipient())
+		beforeOther := unprotectedDecryptsCount(t, reasonOtherRecoveryKey)
+		beforeNoCopy := unprotectedDecryptsCount(t, reasonNoRecoveryCopy)
+		_, err = escrow.Decrypt(t.Context(), &v2.DecryptRequest{
+			Uid:        "decrypt",
+			Ciphertext: []byte("kms:seed"),
+			KeyId:      testKeyVersion + ":rk-" + recovery.Fingerprint(old.Recipient()),
+			Annotations: map[string][]byte{
+				recovery.Annotation: {1},
+			},
+		})
+		if err != nil {
+			t.Fatalf("Decrypt: %v", err)
+		}
+		if result := unprotectedDecryptsCount(t, reasonOtherRecoveryKey) - beforeOther; result != 1 {
+			t.Fatalf("other_recovery_key went up by %v, want 1", result)
+		}
+		if result := unprotectedDecryptsCount(t, reasonNoRecoveryCopy) - beforeNoCopy; result != 0 {
+			t.Fatalf("no_recovery_copy went up by %v, want 0", result)
 		}
 	})
 
@@ -382,7 +414,8 @@ func TestUnprotectedDecrypts(t *testing.T) {
 		}
 		keys, _ := fakeCloudKMS(t)
 		escrow := newEscrowPlugin(v2.NewPlugin(keys, testKeyURI, ""), identity.Recipient())
-		before := unprotectedDecryptsCount(t)
+		beforeOther := unprotectedDecryptsCount(t, reasonOtherRecoveryKey)
+		beforeNoCopy := unprotectedDecryptsCount(t, reasonNoRecoveryCopy)
 		_, err = escrow.Decrypt(t.Context(), &v2.DecryptRequest{
 			Uid:        "decrypt",
 			Ciphertext: []byte("kms:seed"),
@@ -394,8 +427,11 @@ func TestUnprotectedDecrypts(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Decrypt: %v", err)
 		}
-		if result := unprotectedDecryptsCount(t) - before; result != 0 {
-			t.Fatalf("counter went up by %v, want 0", result)
+		if result := unprotectedDecryptsCount(t, reasonOtherRecoveryKey) - beforeOther; result != 0 {
+			t.Fatalf("other_recovery_key went up by %v, want 0", result)
+		}
+		if result := unprotectedDecryptsCount(t, reasonNoRecoveryCopy) - beforeNoCopy; result != 0 {
+			t.Fatalf("no_recovery_copy went up by %v, want 0", result)
 		}
 	})
 
@@ -406,7 +442,8 @@ func TestUnprotectedDecrypts(t *testing.T) {
 		}
 		keys, _ := fakeCloudKMS(t)
 		escrow := newEscrowPlugin(v2.NewPlugin(keys, testKeyURI, ""), identity.Recipient())
-		before := unprotectedDecryptsCount(t)
+		beforeOther := unprotectedDecryptsCount(t, reasonOtherRecoveryKey)
+		beforeNoCopy := unprotectedDecryptsCount(t, reasonNoRecoveryCopy)
 		_, err = escrow.Decrypt(t.Context(), &v2.DecryptRequest{
 			Uid:        "decrypt",
 			Ciphertext: []byte("kms:secret"),
@@ -414,8 +451,11 @@ func TestUnprotectedDecrypts(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Decrypt: %v", err)
 		}
-		if result := unprotectedDecryptsCount(t) - before; result != 0 {
-			t.Fatalf("counter went up by %v, want 0", result)
+		if result := unprotectedDecryptsCount(t, reasonOtherRecoveryKey) - beforeOther; result != 0 {
+			t.Fatalf("other_recovery_key went up by %v, want 0", result)
+		}
+		if result := unprotectedDecryptsCount(t, reasonNoRecoveryCopy) - beforeNoCopy; result != 0 {
+			t.Fatalf("no_recovery_copy went up by %v, want 0", result)
 		}
 	})
 }
@@ -473,13 +513,13 @@ func TestRecoveryDecrypt(t *testing.T) {
 		_, err = recoveryMode.Decrypt(t.Context(), &v2.DecryptRequest{
 			Uid:        "the-request",
 			Ciphertext: []byte("kms:seed"),
-			KeyId:      testKeyVersion,
+			KeyId:      testKeyVersion + ":rk-" + recovery.Fingerprint(other.Recipient()),
 			Annotations: map[string][]byte{
 				recovery.Annotation: wrapped,
 			},
 		})
-		if err == nil {
-			t.Fatal("expected an error decrypting with a different identity")
+		if err == nil || !strings.Contains(err.Error(), "different recovery key") || !strings.Contains(err.Error(), recovery.Fingerprint(identity.Recipient())) {
+			t.Fatalf("got %v, want an error naming the loaded recovery key", err)
 		}
 	})
 }

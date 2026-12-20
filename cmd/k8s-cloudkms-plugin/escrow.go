@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 
 	"filippo.io/age"
@@ -24,16 +25,29 @@ var recoveryOnlyCiphertext = []byte("k8s-cloudkms-plugin/recovery-only/v1")
 
 var errRecoveryOnly = errors.New("this object was written in recovery mode and can only be read with the recovery identity (--recovery-identity)")
 
-// unprotectedDecrypts counts decrypts of seeds that have no recovery copy,
-// which are objects written before the recovery key was configured and not
-// rewritten since.
-var unprotectedDecrypts = prometheus.NewCounter(prometheus.CounterOpts{
-	Name: "k8s_cloudkms_plugin_recovery_unprotected_decrypts_total",
-	Help: "Decrypt calls for a DEK seed with no recovery annotation. Objects that use it can't be recovered without Cloud KMS.",
-})
+// unprotectedDecrypts counts decrypts of seeds that the configured recovery
+// key can't recover. Either the seed has no recovery copy, because the object
+// was written before the recovery key was configured, or it was escrowed to a
+// different recovery key, like the old one after changing it. Both need the
+// object to be rewritten.
+var unprotectedDecrypts = prometheus.NewCounterVec(
+	prometheus.CounterOpts{
+		Name: "k8s_cloudkms_plugin_recovery_unprotected_decrypts_total",
+		Help: "Decrypt calls for a DEK seed the configured recovery key can't recover. Objects that use it can't be recovered without Cloud KMS.",
+	},
+	[]string{"reason"},
+)
+
+const (
+	reasonNoRecoveryCopy   = "no_recovery_copy"
+	reasonOtherRecoveryKey = "other_recovery_key"
+)
 
 func init() {
 	prometheus.MustRegister(unprotectedDecrypts)
+	// Create both up front so they show up as 0 in the metrics.
+	unprotectedDecrypts.WithLabelValues(reasonNoRecoveryCopy)
+	unprotectedDecrypts.WithLabelValues(reasonOtherRecoveryKey)
 }
 
 // recoveryKeyIdSuffix is appended to every key ID the plugin reports.
@@ -121,10 +135,20 @@ func (p *escrowPlugin) Decrypt(
 	}
 	// Upstream's healthz calls Decrypt without a key ID or annotations, only
 	// count real requests from the apiserver.
-	if _, ok := request.Annotations[recovery.Annotation]; !ok && request.KeyId != "" {
-		unprotectedDecrypts.Inc()
-		if _, warned := p.warned.LoadOrStore(request.KeyId, true); !warned {
-			glog.Warningf("Decrypting a seed with no recovery copy (key ID %q). Objects written with it can't be recovered without Cloud KMS until they are rewritten.", request.KeyId)
+	if request.KeyId != "" {
+		reason := ""
+		if _, ok := request.Annotations[recovery.Annotation]; !ok {
+			reason = reasonNoRecoveryCopy
+		} else if !strings.HasSuffix(request.KeyId, p.keyIdSuffix) {
+			// The key ID ends in the fingerprint of the recovery key the seed was
+			// escrowed to, see recoveryKeyIdSuffix.
+			reason = reasonOtherRecoveryKey
+		}
+		if reason != "" {
+			unprotectedDecrypts.WithLabelValues(reason).Inc()
+			if _, warned := p.warned.LoadOrStore(request.KeyId, true); !warned {
+				glog.Warningf("Decrypting a seed the configured recovery key can't recover (%s, key ID %q). Objects written with it can't be recovered without Cloud KMS until they are rewritten.", reason, request.KeyId)
+			}
 		}
 	}
 	return p.inner.Decrypt(ctx, request)
@@ -133,9 +157,10 @@ func (p *escrowPlugin) Decrypt(
 // recoveryPlugin serves the apiserver using only the age recovery identity. It
 // never talks to Google.
 type recoveryPlugin struct {
-	identity  *age.HybridIdentity
-	recipient *age.HybridRecipient
-	keyId     string
+	identity    *age.HybridIdentity
+	recipient   *age.HybridRecipient
+	keyId       string
+	keyIdSuffix string
 }
 
 var (
@@ -148,9 +173,10 @@ func newRecoveryPlugin(
 	recipient *age.HybridRecipient,
 ) *recoveryPlugin {
 	return &recoveryPlugin{
-		identity:  identity,
-		recipient: recipient,
-		keyId:     "recovery" + recoveryKeyIdSuffix(recipient),
+		identity:    identity,
+		recipient:   recipient,
+		keyId:       "recovery" + recoveryKeyIdSuffix(recipient),
+		keyIdSuffix: recoveryKeyIdSuffix(recipient),
 	}
 }
 
@@ -206,6 +232,9 @@ func (p *recoveryPlugin) Decrypt(
 	}
 	seed, err := recovery.Unwrap(p.identity, wrapped)
 	if err != nil {
+		if !strings.HasSuffix(request.KeyId, p.keyIdSuffix) {
+			return nil, fmt.Errorf("request %s was escrowed to a different recovery key (key ID %q), the loaded one is %s: %w", request.Uid, request.KeyId, recovery.Fingerprint(p.recipient), err)
+		}
 		return nil, fmt.Errorf("request %s: %w", request.Uid, err)
 	}
 	return &v2.DecryptResponse{

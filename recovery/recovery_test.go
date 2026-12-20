@@ -2,8 +2,6 @@ package recovery
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
@@ -264,17 +262,17 @@ func TestCheckIdentity(t *testing.T) {
 }
 
 // Terraform's recovery_recipient_fingerprint output is
-// substr(sha256(recipient), 0, 16), so this has to stay the same.
+// substr(sha256(recipient), 0, 16), so this has to stay the same. The expected
+// value came from `printf '%s' "$recipient" | sha256sum | cut -c1-16` on this
+// identity's recipient.
 func TestFingerprint(t *testing.T) {
-	identity, err := age.GenerateHybridIdentity()
+	identity, err := age.ParseHybridIdentity("AGE-SECRET-KEY-PQ-16RW5SX7F4D86T4AN2P4PPRVMTKWXDLFGR2AQR5ZGYSVKYAY37QKSWAQC53")
 	if err != nil {
 		t.Fatal(err)
 	}
-	sum := sha256.Sum256([]byte(identity.Recipient().String()))
-	expected := hex.EncodeToString(sum[:])[:16]
 
 	result := Fingerprint(identity.Recipient())
-	if result != expected {
-		t.Fatalf("got %s, want %s", result, expected)
+	if result != "59f8d967b5437632" {
+		t.Fatalf("got %s, want 59f8d967b5437632", result)
 	}
 }
