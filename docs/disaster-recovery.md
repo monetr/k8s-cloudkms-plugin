@@ -28,10 +28,12 @@ The plugin's `Encrypt` returns the Cloud KMS ciphertext as usual and adds one an
 kube-apiserver copies the annotation into every object written with that seed and hands it back on every `Decrypt`. In
 recovery mode the plugin decrypts the annotation with the recovery key and never calls Google.
 
+That makes every encrypted object about 1.7 KB bigger in etcd, for every revision etcd keeps of it. Keep it in mind if
+you have a lot of Secrets, like Helm release history.
+
 ### Why an annotation and not the ciphertext
 
-At first glance hiding a second copy of the key in metadata looks like a hack. It isn't, this is what KMS v2 annotations
-are for:
+KMS v2 annotations are meant for plugin data like this second copy of the seed:
 
 - [KEP-3299](https://github.com/kubernetes/enhancements/blob/18a70e7449b40677daa0a50c7bd5dd29aea00855/keps/sig-auth/3299-kms-v2-improvements/README.md#proposal),
   the KMS v2 design, describes `annotations` as "structured data, can be used for debugging, recovery, opaque to API
@@ -65,15 +67,15 @@ recovery key an object was escrowed to, see [setup step 5](#5-check-nothing-was-
 
 Started with `--recovery-identity`, the plugin:
 
-- never opens the TPM, never talks to STS or Cloud KMS, and ignores `--key-uri`, `--wif-provider` and `--jwt-issuer`;
-- refuses to start unless the identity matches `--recovery-recipient-file`;
-- decrypts from the annotation, and fails with the request's UID if an object has none;
-- reports `Healthz: ok` and the key ID `recovery:rk-<fingerprint>`;
+- never opens the TPM, never talks to STS or Cloud KMS, and ignores `--key-uri`, `--wif-provider` and `--jwt-issuer`.
+- refuses to start unless the identity matches `--recovery-recipient-file`.
+- decrypts from the annotation, and fails with the request's UID if an object has none.
+- reports `Healthz: ok` and the key ID `recovery:rk-<fingerprint>`.
 - answers `Encrypt` with a placeholder ciphertext plus the usual annotation. kube-apiserver calls `Encrypt` for every
   v2 provider whenever the key ID changes, not just the first one, and fails its `kms-providers` health check if that
   fails ([`rotateDEKOnKeyIDChange`](https://github.com/kubernetes/kubernetes/blob/241d4f5fce8a3432b66fea88ee385d4ebd540687/staging/src/k8s.io/apiserver/pkg/server/options/encryptionconfig/config.go)).
   Nothing should be written with it, because the runbook puts a different provider first. If something is, the recovery
-  key can still read it, and the plugin in normal mode refuses it with an error saying so;
+  key can still read it, and the plugin in normal mode refuses it with an error saying so.
 - doesn't serve the healthz socket. Its systemd watchdog only checks that the gRPC server answers.
 
 ## Setting it up
@@ -113,7 +115,8 @@ The file must contain only the `age1pq1...` line, which is what `age-keygen -y` 
 
 ### 3. Roll out to the control plane
 
-The recovery key needs KMS v2 (`--kms=v2`, the default). Check that none of your nodes set `--kms=v1`:
+The recovery key needs KMS v2 (`--kms=v2`, the default) and Kubernetes 1.29 or later. Check that none of your nodes set
+`--kms=v1`:
 
 ```sh
 grep -o -- '--kms=[^ ]*' /etc/k8s-cloudkms-plugin/env   # nothing, or --kms=v2
@@ -141,8 +144,9 @@ seed that has a recovery copy.
 
 ### 4. Rewrite what's already there
 
-Objects written before the rollout only have a Cloud KMS copy. Wait at least 5 minutes after the last node, because
-kube-apiserver keeps writing with its old seed for up to 3 minutes after the key ID changes
+Objects written before the rollout only have a Cloud KMS copy. Wait at least 5 minutes after the last node.
+kube-apiserver picks up the new key ID at its next `Status` poll, about once a minute, but if the `Encrypt` for the new
+seed fails it keeps writing with the old seed for up to 3 minutes after its last good poll
 (`kmsv2PluginWriteDEKSourceMaxTTL`). Then rewrite every resource type your `EncryptionConfiguration` encrypts:
 
 ```sh
@@ -318,7 +322,8 @@ you need it. Test it quarterly, and after any change to the plugin's recovery co
    with the production `EncryptionConfiguration`.
 2. Run the plugin with only `--recovery-recipient-file` and `--recovery-identity` (plus the socket path), using the key
    from escrow.
-3. `kubectl get secrets -A -o json` must succeed, and the count must match production.
+3. Read every resource type the production `EncryptionConfiguration` encrypts, like `kubectl get secrets -A -o json`.
+   Each one must succeed, and the counts must match production.
 4. Destroy the machine.
 
 ## Changing the recovery key

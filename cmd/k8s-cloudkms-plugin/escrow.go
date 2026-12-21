@@ -120,9 +120,10 @@ func (p *escrowPlugin) Encrypt(
 	// the ciphertext at 1 KB and a post-quantum age blob is about 1.7 KB, while
 	// annotations get 32 KB (encryptedDEKSourceMaxSize and annotationsMaxSize).
 	// https://github.com/kubernetes/kubernetes/blob/241d4f5fce8a3432b66fea88ee385d4ebd540687/staging/src/k8s.io/apiserver/pkg/storage/value/encrypt/envelope/kmsv2/envelope.go
-	resp.Annotations = map[string][]byte{
-		recovery.Annotation: wrapped,
+	if resp.Annotations == nil {
+		resp.Annotations = map[string][]byte{}
 	}
+	resp.Annotations[recovery.Annotation] = wrapped
 	return resp, nil
 }
 

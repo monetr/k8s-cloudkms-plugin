@@ -64,6 +64,9 @@ different.
 
 ## Install
 
+Needs Kubernetes 1.29 or later on the control plane, where KMS v2 is GA. The plugin only speaks KMS v2, see
+[Flags](#flags).
+
 Each [release](https://github.com/monetr/k8s-cloudkms-plugin/releases) publishes static linux/amd64 and linux/arm64
 binaries of both tools, each with a `.sha256` file. This downloads the latest release for the current architecture,
 verifies the checksums, and installs both binaries to `/usr/local/bin` (where the [systemd
