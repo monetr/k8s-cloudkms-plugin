@@ -1,5 +1,43 @@
 # Changelog
 
+## [3.0.0](https://github.com/monetr/k8s-cloudkms-plugin/compare/v2.0.0...v3.0.0) (2026-12-24)
+
+
+### ⚠ BREAKING CHANGES
+
+* Add an offline recovery key ([#28](https://github.com/monetr/k8s-cloudkms-plugin/issues/28))
+
+### Features
+
+* Add an offline recovery key ([#28](https://github.com/monetr/k8s-cloudkms-plugin/issues/28)) ([abef576](https://github.com/monetr/k8s-cloudkms-plugin/commit/abef576df0e096dab04b00241185894a39edbfbb))
+
+
+### Bug Fixes
+
+* **deps:** update module github.com/prometheus/client_golang to v1.25.0 ([#32](https://github.com/monetr/k8s-cloudkms-plugin/issues/32)) ([99a33a0](https://github.com/monetr/k8s-cloudkms-plugin/commit/99a33a0c890556996f3c583cf044ba08666271dc))
+* **deps:** update module golang.org/x/oauth2 to v0.38.0 ([#19](https://github.com/monetr/k8s-cloudkms-plugin/issues/19)) ([9510192](https://github.com/monetr/k8s-cloudkms-plugin/commit/9510192d82a637afee08351aa0433615a820e18b))
+* **deps:** update module google.golang.org/api to v0.311.0 ([#18](https://github.com/monetr/k8s-cloudkms-plugin/issues/18)) ([2d0532d](https://github.com/monetr/k8s-cloudkms-plugin/commit/2d0532dec2d9f4e7d4e1068bcf2428a5323b7c28))
+* **deps:** update module google.golang.org/api to v0.316.0 ([#20](https://github.com/monetr/k8s-cloudkms-plugin/issues/20)) ([f69bb4b](https://github.com/monetr/k8s-cloudkms-plugin/commit/f69bb4bad22cdfb6b5e6fbce4324e48a6550ad2a))
+* **deps:** update module google.golang.org/api to v0.317.0 ([#24](https://github.com/monetr/k8s-cloudkms-plugin/issues/24)) ([391e972](https://github.com/monetr/k8s-cloudkms-plugin/commit/391e972d111b3a70909b4fe9e8db5210952fe546))
+* **deps:** update module google.golang.org/api to v0.319.0 ([#27](https://github.com/monetr/k8s-cloudkms-plugin/issues/27)) ([16ac606](https://github.com/monetr/k8s-cloudkms-plugin/commit/16ac606f0fe388e00981867a18dfdd915361e8f9))
+* **deps:** update module google.golang.org/grpc to v1.85.1 ([#26](https://github.com/monetr/k8s-cloudkms-plugin/issues/26)) ([9c7f304](https://github.com/monetr/k8s-cloudkms-plugin/commit/9c7f3043366264eb4b4b05e8ff2d4b65d5a81f75))
+* **deps:** update module google.golang.org/grpc to v1.86.0 ([#29](https://github.com/monetr/k8s-cloudkms-plugin/issues/29)) ([721501f](https://github.com/monetr/k8s-cloudkms-plugin/commit/721501f8f994ae4785fdaa102a7aeda47f8d93f8))
+* **deps:** update module k8s.io/apimachinery to v0.38.0 ([#33](https://github.com/monetr/k8s-cloudkms-plugin/issues/33)) ([f47f7de](https://github.com/monetr/k8s-cloudkms-plugin/commit/f47f7de04726e22ce806e41abc2606f241cb3e7d))
+* Properly assert permissions on startup ([06e7d72](https://github.com/monetr/k8s-cloudkms-plugin/commit/06e7d725e9cbc864b613b933f675be47fe6719a6))
+* Use a shared token source ([4bdfb7e](https://github.com/monetr/k8s-cloudkms-plugin/commit/4bdfb7ea53506ee9d586455183630a277ce685a9))
+* Validate key uri ([3746042](https://github.com/monetr/k8s-cloudkms-plugin/commit/3746042d907e2408a1c41921920ca91d24da81fb))
+
+
+### Miscellaneous
+
+* **deps:** update actions/setup-go action to v7.1.0 ([#21](https://github.com/monetr/k8s-cloudkms-plugin/issues/21)) ([6114341](https://github.com/monetr/k8s-cloudkms-plugin/commit/61143415713104047376a58571490f9e8b88620f))
+* **deps:** update github/codeql-action action to v4.39.2 ([#16](https://github.com/monetr/k8s-cloudkms-plugin/issues/16)) ([f6f1f8d](https://github.com/monetr/k8s-cloudkms-plugin/commit/f6f1f8d1a21312491fc937acf22d9413785946fd))
+* **deps:** update github/codeql-action action to v4.39.3 ([#17](https://github.com/monetr/k8s-cloudkms-plugin/issues/17)) ([c878366](https://github.com/monetr/k8s-cloudkms-plugin/commit/c8783660f387404b71bb23097bf102b193964270))
+* **deps:** update github/codeql-action action to v4.39.4 ([#22](https://github.com/monetr/k8s-cloudkms-plugin/issues/22)) ([22db23a](https://github.com/monetr/k8s-cloudkms-plugin/commit/22db23a95f4d8db1bde572ed5709e78fc6deefc7))
+* **deps:** update github/codeql-action action to v4.39.5 ([#23](https://github.com/monetr/k8s-cloudkms-plugin/issues/23)) ([ae6d91f](https://github.com/monetr/k8s-cloudkms-plugin/commit/ae6d91fd915a4afc860b30a2e35886b05d6a4869))
+* **deps:** update github/codeql-action action to v4.39.6 ([#25](https://github.com/monetr/k8s-cloudkms-plugin/issues/25)) ([bc46e9e](https://github.com/monetr/k8s-cloudkms-plugin/commit/bc46e9ed460a7cccdc290d93c25555960e601ed7))
+* **deps:** update github/codeql-action action to v4.39.7 ([#30](https://github.com/monetr/k8s-cloudkms-plugin/issues/30)) ([78d1ab4](https://github.com/monetr/k8s-cloudkms-plugin/commit/78d1ab462a9db77308de0a54d43de2a54c29d2c1))
+
 ## [2.0.0](https://github.com/monetr/k8s-cloudkms-plugin/compare/v1.0.1...v2.0.0) (2026-11-08)
 
 
