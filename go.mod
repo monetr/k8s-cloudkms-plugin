@@ -11,7 +11,7 @@ require (
 	github.com/prometheus/client_model v0.6.3
 	golang.org/x/oauth2 v0.38.0
 	google.golang.org/api v0.317.0
-	google.golang.org/grpc v1.85.1
+	google.golang.org/grpc v1.86.0
 	k8s.io/apimachinery v0.29.2
 )
 
