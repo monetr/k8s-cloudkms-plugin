@@ -8,7 +8,7 @@ require (
 	github.com/golang/glog v1.2.5
 	github.com/google/go-tpm v0.9.8
 	github.com/prometheus/client_golang v1.19.0
-	github.com/prometheus/client_model v0.6.0
+	github.com/prometheus/client_model v0.6.3
 	golang.org/x/oauth2 v0.38.0
 	google.golang.org/api v0.317.0
 	google.golang.org/grpc v1.85.1
