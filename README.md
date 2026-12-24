@@ -64,6 +64,9 @@ different.
 
 ## Install
 
+Needs Kubernetes 1.29 or later on the control plane, where KMS v2 is GA. The plugin only speaks KMS v2, see
+[Flags](#flags).
+
 Each [release](https://github.com/monetr/k8s-cloudkms-plugin/releases) publishes static linux/amd64 and linux/arm64
 binaries of both tools, each with a `.sha256` file. This downloads the latest release for the current architecture,
 verifies the checksums, and installs both binaries to `/usr/local/bin` (where the [systemd
@@ -191,7 +194,8 @@ The examples below use pool `k8s-cloudkms-plugin`, provider/host `node-1`, and p
 ### Terraform
 
 [`terraform/`](terraform/) sets all of this up: the APIs, the pool, a provider per host, the key ring and key, and the
-per-host grants. Put each host's JWKS from `tpm-wif-key create` at `terraform/jwks/<host>.jwks.json`, then:
+per-host grants. Put each host's JWKS from `tpm-wif-key create` at `terraform/jwks/<host>.jwks.json`, and the [recovery
+key](docs/disaster-recovery.md#1-generate-the-recovery-key)'s public half at `terraform/recovery.age.pub`, then:
 
 ```sh
 terraform -chdir=terraform apply \
@@ -252,6 +256,7 @@ k8s-cloudkms-plugin \
   --wif-provider=projects/123456789/locations/global/workloadIdentityPools/k8s-cloudkms-plugin/providers/node-1 \
   --jwt-issuer=https://tpm.k8s-cloudkms-plugin.internal \
   --jwt-subject=node-1 \
+  --recovery-recipient-file=/etc/k8s-cloudkms-plugin/recovery.age.pub \
   --path-to-unix-socket=/var/run/kmsplugin/socket.sock
 ```
 
@@ -286,9 +291,10 @@ Either prints `ok` when healthy, or an error with a non-200 status.
 
 ### Flags
 
-All upstream flags are supported except `--gce-config` and `--healthz-port`. `--metrics-port` (default `8082`) also
-takes `0`, which turns metrics off. They're unauthenticated, on TCP `localhost`, so any local process, including
-hostNetwork pods, can read them. This wrapper adds the following:
+All upstream flags are supported except `--gce-config` and `--healthz-port`, and `--kms` only takes `v2` (the recovery
+key is stored in KMS v2 annotations, which v1 doesn't have). `--metrics-port` (default `8082`) also takes `0`, which
+turns metrics off. They're unauthenticated, on TCP `localhost`, so any local process, including hostNetwork pods, can
+read them. This wrapper adds the following:
 
 | Flag | Default | Description |
 | --- | --- | --- |
@@ -301,6 +307,8 @@ hostNetwork pods, can read them. This wrapper adds the following:
 | `--tpm-key-pcrs` | *(none)* | PCRs the key is bound to at fixed values, as given to `tpm-wif-key create -pcrs` (for example `7`). Must match the key. |
 | `--tpm-pcr-public-key` | *(none)* | PEM RSA public key (or certificate) the key accepts signed PCR policies from, as given to `tpm-wif-key create -pcr-public-key`. Must match the key. |
 | `--tpm-pcr-signature` | `/run/systemd/tpm2-pcr-signature.json` | Signed PCR policies for the booted UKI. Only used with `--tpm-pcr-public-key`. Read on every signature. |
+| `--recovery-recipient-file` | *(required)* | File with the age post-quantum recipient (`age1pq1...`) that every DEK seed is also encrypted to. The same file on every node. See [Disaster recovery](#disaster-recovery). |
+| `--recovery-identity` | *(none)* | File with the recovery key's private half. Only set during a recovery: the plugin then decrypts with it and never talks to Google. |
 | `--healthz-socket` | `/var/run/kmsplugin/healthz.sock` | Unix socket for healthz, replacing upstream's TCP port. Each request makes Cloud KMS calls as this node, so it isn't exposed on the network, and with the [systemd unit](deploy/systemd/k8s-cloudkms-plugin.service)'s `UMask=0077` other unprivileged users can't connect. By default it is in the directory that kube-apiserver's static pod mounts for the KMS socket, so root in that pod can reach it too. That grants nothing new, since the pod can already use the KMS socket, but point this flag outside that directory to keep it out of the pod. See [Checking health](#checking-health). |
 | `--impersonate-service-account` | *(none)* | Optional service account email to impersonate. If empty, the host's federated principal is used directly, as in the recommended setup. See [Alternative: impersonating a service account](#alternative-impersonating-a-service-account). |
 
@@ -464,6 +472,17 @@ rolling reboot after one takes each control-plane node's KMS down in turn, so ga
 - **The TPM's dictionary-attack lockout no longer blocks signing.** A bound key is only used through its policy, never
   its password, so failed password attempts against it don't lock it out.
 
+## Disaster recovery
+
+Every DEK seed is also encrypted to an offline age post-quantum recovery key and stored in a KMS v2 annotation next to
+the Cloud KMS ciphertext. If Cloud KMS ever can't be used at all, start the plugin with `--recovery-identity` and
+kube-apiserver can read everything again without Google. Setup, the recovery runbook, and why this goes in an annotation
+are in [docs/disaster-recovery.md](docs/disaster-recovery.md).
+
+Anyone with the recovery key and a copy of etcd can read every Secret offline, without IAM, audit logs or the TPM in
+the way. Keep it offline and split between people, see [What holding the recovery key
+means](docs/disaster-recovery.md#what-holding-the-recovery-key-means).
+
 ## Revoking a host
 
 Do any one of these. Each blocks new token exchanges immediately. Tokens that were already issued expire within an hour.
@@ -489,6 +508,6 @@ For a key bound to boot state, create the new key with the same `-pcrs` and `-pc
 
 ## Keeping up with upstream
 
-`cmd/k8s-cloudkms-plugin/main.go` is a copy of upstream's `main`. Only the HTTP client construction and the TPM/WIF
-flags differ. When you bump the upstream module, diff its `cmd/k8s-cloudkms-plugin/main.go` against this one and carry
-over any changes.
+`cmd/k8s-cloudkms-plugin/main.go` is a copy of upstream's `main`. It differs in the recovery key, the TPM/WIF flags and
+HTTP client construction, and not supporting KMS v1. When you bump the upstream module, diff its
+`cmd/k8s-cloudkms-plugin/main.go` against this one and carry over any changes.
